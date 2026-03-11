@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>德州扑克 - Texas Hold'em</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- 登录界面 -->
+  <div id="loginScreen" class="screen active">
+    <div class="login-container">
+      <div class="login-card">
+        <div class="logo">🎰</div>
+        <h1>德州扑克</h1>
+        <p class="subtitle">Texas Hold'em Poker</p>
+        
+        <div class="form-group">
+          <label for="playerName">昵称</label>
+          <input type="text" id="playerName" placeholder="给自己起个酷炫的名字" maxlength="12">
+        </div>
+        
+        <div class="form-group">
+          <label for="roomId">房间号</label>
+          <input type="text" id="roomId" placeholder="输入房间号" value="6-803">
+        </div>
+        
+        <div class="form-hint">🎮 2 人自动开始，最多支持 12 人</div>
+        
+        <div class="form-group">
+          <label>身份选择</label>
+          <div class="role-cards">
+            <label class="role-card active" data-role="player">
+              <input type="radio" name="role" value="player" checked hidden>
+              <div class="role-icon">🎮</div>
+              <div class="role-title">玩家</div>
+              <div class="role-desc">参与游戏，赢取筹码</div>
+            </label>
+            <label class="role-card" data-role="spectator">
+              <input type="radio" name="role" value="spectator" hidden>
+              <div class="role-icon">👁️</div>
+              <div class="role-title">观众</div>
+              <div class="role-desc">观战学习，等待加入</div>
+            </label>
+          </div>
+        </div>
+        
+        <div class="action-buttons">
+          <button class="btn-primary" onclick="createOrJoinRoom()">
+            <span>创建/加入房间</span>
+            <span class="btn-arrow">→</span>
+          </button>
+        </div>
+        
+        <div class="help-link" onclick="toggleRules()">📖 游戏规则</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 游戏界面 -->
+  <div id="gameScreen" class="screen">
+    <div class="game-header">
+      <div class="room-info">
+        <span class="room-id">📍 <span id="displayRoomId">--</span></span>
+        <span class="game-round">局数：<span id="displayRound">0</span></span>
+        <span class="player-count">玩家：<span id="displayPlayerCount">0</span>/<span id="displayMaxPlayers">12</span></span>
+      </div>
+      <div class="header-actions">
+        <button class="btn-icon" onclick="toggleRules()" title="规则">📖</button>
+        <button class="btn-icon" onclick="toggleChat()" title="聊天">💬</button>
+        <button class="btn-icon" onclick="leaveGame()" title="离开">🚪</button>
+      </div>
+    </div>
+    
+    <div class="game-container">
+      <div class="sidebar left" id="leftSidebar">
+        <h3>👥 玩家</h3>
+        <div id="playerList"></div>
+        <h3>👁️ 观众 (<span id="spectatorCount">0</span>)</h3>
+        <div id="spectatorList"></div>
+        <h3>📋 排队 (<span id="queueCount">0</span>)</h3>
+        <div id="queueList"></div>
+        <div id="queueActions" style="display:none;">
+          <button class="btn-queue" onclick="joinQueue()">加入排队</button>
+          <button class="btn-leave-queue" onclick="leaveQueue()">离开排队</button>
+        </div>
+      </div>
+
+      <div class="table-container">
+        <div class="poker-table">
+          <div class="community-area">
+            <div class="pot-info">
+              <span>🏆 底池：</span>
+              <span id="potAmount" class="chips">0</span>
+            </div>
+            <div class="community-cards" id="communityCards"></div>
+            <div class="game-status" id="gameStatus">等待中...</div>
+            <div class="blinds-info" id="blindsInfo">SB:10 BB:20</div>
+          </div>
+          <div class="seats" id="seats"></div>
+        </div>
+        
+        <!-- 我的底牌 - 移出牌桌 -->
+        <div class="my-hand-container" id="myHandContainer" style="display:none;">
+          <div class="my-hand-label">你的底牌</div>
+          <div class="my-hand" id="myHand"></div>
+          <div class="my-info">
+            <span class="my-chips">筹码：<span id="myChips">1000</span></span>
+            <span class="my-bet">下注：<span id="myBet">0</span></span>
+          </div>
+        </div>
+        
+        <!-- 操作按钮 - 移出牌桌 -->
+        <div class="actions" id="actions">
+          <span class="turn-indicator" id="turnIndicator" style="display:none;">⏰ 轮到你行动！</span>
+          <span class="spectator-hint" id="spectatorHint" style="display:none;">👁️ 您当前是观众状态，无法进行操作，请加入游戏后操作</span>
+          <button onclick="playerAction('fold')" class="btn-fold">❌ 弃牌</button>
+          <button onclick="playerAction('check')" class="btn-check" id="btnCheck">✓ 过牌</button>
+          <button onclick="playerAction('call')" class="btn-call" id="btnCall" style="display:none;">💰 跟注</button>
+          <button onclick="playerAction('raise')" class="btn-raise">📈 加注</button>
+          <button onclick="playerAction('allin')" class="btn-allin">🔥 全押</button>
+        </div>
+        
+        <div class="host-controls" id="hostControls" style="display:none;">
+          <button class="btn-start" onclick="startGame()">🎮 开始新游戏</button>
+          <div class="host-settings">
+            <label>最大人数：</label>
+            <select id="hostMaxPlayers" onchange="updateMaxPlayers()">
+              <option value="2">2</option>
+              <option value="4">4</option>
+              <option value="6" selected>6</option>
+              <option value="8">8</option>
+              <option value="10">10</option>
+              <option value="12">12</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar right collapsed" id="rightSidebar">
+        <div class="sidebar-header">
+          <h3>💬 聊天</h3>
+          <button class="collapse-btn" onclick="toggleChat()">◀</button>
+        </div>
+        <div class="chat-container">
+          <div id="chatMessages" class="chat-messages"></div>
+          <div class="chat-input">
+            <input type="text" id="chatInput" placeholder="发消息..." maxlength="100">
+            <button onclick="sendChat()">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="danmaku" class="danmaku"></div>
+    <div id="gameMessages" class="game-messages"></div>
+    
+    <div id="gameRulesModal" class="modal">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2>📖 德州扑克规则</h2>
+          <button class="modal-close" onclick="toggleRules()">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="rule-section">
+            <h3>🎯 游戏目标</h3>
+            <p>用你的 2 张底牌 + 5 张公共牌，组成最大的 5 张牌型。</p>
+          </div>
+          <div class="rule-section">
+            <h3>🃏 牌型大小</h3>
+            <ol class="hand-ranks">
+              <li>皇家同花顺</li>
+              <li>同花顺</li>
+              <li>四条</li>
+              <li>葫芦</li>
+              <li>同花</li>
+              <li>顺子</li>
+              <li>三条</li>
+              <li>两对</li>
+              <li>一对</li>
+              <li>高牌</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="js/poker.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
