@@ -9,12 +9,45 @@ let isHost = false;
 let hasJoined = false;
 let targetRoomId = null;
 let targetPlayerName = null;
+let myIsReady = false; // 自己的准备状态
 
 document.addEventListener('DOMContentLoaded', () => {
   console.log('🎮 页面加载完成');
   initRoleSelection();
   initChatInput();
+  initResponsiveLayout();
 });
+
+function initResponsiveLayout() {
+  const handleResize = () => {
+    const width = window.innerWidth;
+    const sidebar = document.getElementById('rightSidebar');
+
+    // 移动端：小于768px时，默认隐藏右侧侧边栏
+    if (width <= 768 && sidebar) {
+      sidebar.classList.add('collapsed');
+      sidebar.classList.remove('active');
+    }
+
+    // 横屏：小于768px且是横屏时，显示左侧侧边栏
+    if (width <= 768 && window.innerHeight < window.innerWidth) {
+      const leftSidebar = document.getElementById('leftSidebar');
+      if (leftSidebar) {
+        leftSidebar.style.display = 'block';
+      }
+    }
+  };
+
+  // 初始化时调用一次
+  handleResize();
+
+  // 监听窗口大小变化
+  let resizeTimeout;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimeout);
+    resizeTimeout = setTimeout(handleResize, 250);
+  });
+}
 
 function initRoleSelection() {
   document.querySelectorAll('.role-card').forEach(card => {
@@ -171,14 +204,21 @@ function updateGameState(state) {
   if (state.players) {
     state.players.forEach((p, index) => {
       const div = document.createElement('div');
-      div.className = `player-item ${p.isCurrentTurn ? 'current' : ''} ${p.folded ? 'folded' : ''}`;
+      const isSelf = p.id === playerId;
+      const isHostPlayer = p.id === state.hostId;
+      div.className = `player-item ${p.isCurrentTurn ? 'current' : ''} ${p.folded ? 'folded' : ''} ${isSelf ? 'self' : ''}`;
+      const readyBadge = !state.game.started && p.isReady ? '<span class="ready-badge">✅ 准备</span>' : '';
+      const notReadyBadge = !state.game.started && !p.isReady ? '<span class="not-ready-badge">⏳ 未准备</span>' : '';
       div.innerHTML = `
         <div class="player-name">
           ${p.isDealer ? '👑' : ''}
           ${p.isSB ? '🅰️' : ''}
           ${p.isBB ? '🅱️' : ''}
+          ${isHostPlayer ? '🏠' : ''}
           ${escapeHtml(p.name)}
+          ${isSelf ? '<span class="self-tag">(我)</span>' : ''}
           ${p.lastAction ? `<span class="last-action">${p.lastAction}</span>` : ''}
+          ${readyBadge}${notReadyBadge}
         </div>
         <span class="player-chips">${p.chips}</span>
       `;
@@ -191,7 +231,8 @@ function updateGameState(state) {
   if (state.spectators) {
     state.spectators.forEach((s) => {
       const div = document.createElement('div');
-      div.className = 'spectator-item';
+      const isSelf = s.id === playerId;
+      div.className = `spectator-item ${isSelf ? 'self' : ''}`;
       div.textContent = escapeHtml(s.name);
       spectatorList.appendChild(div);
     });
@@ -202,18 +243,53 @@ function updateGameState(state) {
   if (state.spectatorQueue) {
     state.spectatorQueue.forEach((q) => {
       const div = document.createElement('div');
-      div.className = 'queue-item';
-      div.textContent = escapeHtml(q.name);
+      const isSelf = q?.id === playerId;
+      div.className = `queue-item ${isSelf ? 'self' : ''}`;
+      div.textContent = q ? escapeHtml(q.name) : '未知';
       queueList.appendChild(div);
     });
   }
 
   renderSeats(state);
-  updateActions(state);
   
-  if (isHost) {
-    document.getElementById('hostControls').style.display = 'flex';
-    document.getElementById('hostMaxPlayers').value = state.maxPlayers;
+  // 每次更新时重新确认角色和是否是房主
+  if (playerId) {
+    const me = state.players?.find(p => p.id === playerId);
+    if (me) {
+      playerRole = 'player';
+    } else {
+      // 检查是否在观众中
+      const isSpectator = state.spectators?.some(s => s.id === playerId);
+      playerRole = isSpectator ? 'spectator' : playerRole;
+    }
+    
+    if (state.hostId === playerId) {
+      isHost = true;
+    }
+  }
+
+  updateActions(state);
+
+  const hostControlsEl = document.getElementById('hostControls');
+  if (hostControlsEl) {
+    if (isHost) {
+      // 等待阶段显示开始按钮；游戏进行中隐藏
+      const showHostControls = !state.game.started || state.game.status === 'waiting' || state.game.status === 'showdown' || state.game.waitingForHost;
+      hostControlsEl.style.display = showHostControls ? 'flex' : 'none';
+      
+      const btnStart = document.getElementById('btnStart');
+      const btnNextStage = document.getElementById('btnNextStage');
+      
+      if (btnStart) {
+        btnStart.style.display = (!state.game.started || state.game.status === 'waiting' || state.game.status === 'showdown') ? 'block' : 'none';
+      }
+      if (btnNextStage) {
+        btnNextStage.style.display = state.game.waitingForHost ? 'block' : 'none';
+      }
+      document.getElementById('hostMaxPlayers').value = state.maxPlayers;
+    } else {
+      hostControlsEl.style.display = 'none';
+    }
   }
 }
 
@@ -234,10 +310,9 @@ function renderSeats(state) {
     const y = centerY + radius * Math.sin(angle) - 40;
     
     const div = document.createElement('div');
-    div.className = `seat ${index === state.game.dealerIndex ? 'dealer' : ''} 
-                     ${index === state.game.sbIndex ? 'sb' : ''} 
-                     ${index === state.game.bbIndex ? 'bb' : ''} 
-                     ${index === state.game.currentPlayerIndex ? 'current' : ''}`;
+    const isDealer = index === state.game.dealerIndex;
+    const isHostPlayer = player.id === state.hostId;
+    div.className = `seat seat-${index} ${player.isCurrentTurn ? 'current' : ''} ${player.folded ? 'folded' : ''} ${isDealer ? 'dealer' : ''} ${player.isSB ? 'sb' : ''} ${player.isBB ? 'bb' : ''} ${isHostPlayer ? 'host' : ''}`;
     div.style.left = `${x}px`;
     div.style.top = `${y}px`;
     
@@ -282,12 +357,15 @@ function updateActions(state) {
   const actionsDiv = document.getElementById('actions');
   if (!actionsDiv) return;
 
-  const buttons = actionsDiv.querySelectorAll('button');
+  const buttons = actionsDiv.querySelectorAll('button:not(#btnReady)');
   const turnIndicator = document.getElementById('turnIndicator');
   const spectatorHint = document.getElementById('spectatorHint');
+  const btnReady = document.getElementById('btnReady');
 
+  // 如果是观众
   if (playerRole !== 'player') {
     buttons.forEach(btn => btn.disabled = true);
+    if (btnReady) btnReady.style.display = 'none';
     if (turnIndicator) turnIndicator.style.display = 'none';
     if (spectatorHint) spectatorHint.style.display = 'inline-block';
     return;
@@ -298,13 +376,34 @@ function updateActions(state) {
   const me = state.players?.find(p => p.id === playerId);
   if (!me) {
     buttons.forEach(btn => btn.disabled = true);
+    if (btnReady) btnReady.style.display = 'none';
     if (turnIndicator) turnIndicator.style.display = 'none';
     return;
   }
   
   document.getElementById('myChips').textContent = me.chips;
   document.getElementById('myBet').textContent = me.currentBet;
-  
+
+  // 游戏未开始（waiting 或 showdown）：显示准备按钮，隐藏操作按钮
+  if (!state.game.started || state.game.status === 'waiting' || state.game.status === 'showdown') {
+    buttons.forEach(btn => {
+      btn.disabled = true;
+      btn.style.display = 'none';
+    });
+    if (turnIndicator) turnIndicator.style.display = 'none';
+    if (btnReady) {
+      myIsReady = me.isReady;
+      btnReady.style.display = 'flex';
+      btnReady.textContent = myIsReady ? '❌ 取消准备' : '✅ 准备';
+      btnReady.className = myIsReady ? 'btn-cancel-ready' : 'btn-ready';
+    }
+    return;
+  }
+
+  // 游戏进行中：根据是否轮到自己显示操作按钮
+  buttons.forEach(btn => btn.style.display = 'flex');
+  if (btnReady) btnReady.style.display = 'none';
+
   // 如果已弃牌，禁止所有操作
   if (me.folded) {
     buttons.forEach(btn => btn.disabled = true);
@@ -344,6 +443,12 @@ function startGame() {
   }
 }
 
+function toggleReady() {
+  if (socket && currentRoom && playerRole === 'player') {
+    socket.emit('toggleReady', { roomId: currentRoom });
+  }
+}
+
 function updateMaxPlayers() {
   if (socket && currentRoom && isHost) {
     const maxPlayers = document.getElementById('hostMaxPlayers').value;
@@ -359,18 +464,58 @@ function leaveQueue() {
   if (socket && currentRoom) socket.emit('leaveQueue', { roomId: currentRoom });
 }
 
-function playerAction(action) {
-  if (!socket || !currentRoom || !isMyTurn) return;
-  
-  let amount = 0;
-  if (action === 'raise') {
-    const raiseAmount = prompt('输入加注金额 (最小 40):', '40');
-    if (!raiseAmount) return;
-    amount = parseInt(raiseAmount);
-    if (isNaN(amount) || amount < 40) { showToast('加注至少 40', 'error'); return; }
+function showRaiseInput() {
+  const area = document.getElementById('raiseInputArea');
+  const btnRaise = document.getElementById('btnRaise');
+  const input = document.getElementById('raiseAmountInput');
+  if (area && btnRaise && input) {
+    area.style.display = 'flex';
+    btnRaise.style.display = 'none';
+    input.focus();
+    input.value = '40';
+  }
+}
+
+function cancelRaise() {
+  const area = document.getElementById('raiseInputArea');
+  const btnRaise = document.getElementById('btnRaise');
+  if (area && btnRaise) {
+    area.style.display = 'none';
+    btnRaise.style.display = 'flex';
+  }
+}
+
+function confirmRaise() {
+  const input = document.getElementById('raiseAmountInput');
+  const amount = parseInt(input?.value);
+  if (isNaN(amount) || amount < 40) {
+    showToast('加注至少 40', 'error');
+    return;
+  }
+  playerAction('raise', amount);
+  cancelRaise();
+}
+
+function playerAction(action, amount = 0) {
+  console.log(`🖱️ 点击玩家操作: ${action}, myTurn: ${isMyTurn}, socket: ${!!socket}, room: ${currentRoom}`);
+  if (!socket || !currentRoom || !isMyTurn) {
+    if (!isMyTurn) console.warn('⚠️ 还没轮到你行动');
+    return;
   }
   
+  if (action === 'raise' && amount === 0) {
+    showRaiseInput();
+    return;
+  }
+  
+  console.log(`📤 发送玩家操作: ${action}, 金额: ${amount}`);
   socket.emit('playerAction', { roomId: currentRoom, action, amount });
+}
+
+function nextStage() {
+  if (socket && currentRoom && isHost) {
+    socket.emit('nextStage', { roomId: currentRoom });
+  }
 }
 
 function sendChat() {
@@ -425,14 +570,65 @@ function toggleRules() {
 
 function toggleChat() {
   const sidebar = document.getElementById('rightSidebar');
-  if (sidebar) sidebar.classList.toggle('collapsed');
+  const btn = document.querySelector('#rightSidebar .collapse-btn');
+  if (sidebar) {
+    const isCollapsed = sidebar.classList.contains('collapsed');
+    sidebar.classList.toggle('active');
+    sidebar.classList.toggle('collapsed');
+    if (btn) {
+      btn.textContent = isCollapsed ? '▶' : '◀';
+    }
+  }
+}
+
+function showConfirm(title, message, callback) {
+  const modal = document.getElementById('confirmModal');
+  const titleEl = document.getElementById('confirmTitle');
+  const msgEl = document.getElementById('confirmMessage');
+  const yesBtn = document.getElementById('confirmYes');
+  const noBtn = document.getElementById('confirmNo');
+
+  if (modal && titleEl && msgEl && yesBtn && noBtn) {
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    modal.classList.add('active');
+
+    const handleYes = () => {
+      modal.classList.remove('active');
+      callback(true);
+      cleanup();
+    };
+
+    const handleNo = () => {
+      modal.classList.remove('active');
+      callback(false);
+      cleanup();
+    };
+
+    const cleanup = () => {
+      yesBtn.removeEventListener('click', handleYes);
+      noBtn.removeEventListener('click', handleNo);
+    };
+
+    yesBtn.addEventListener('click', handleYes);
+    noBtn.addEventListener('click', handleNo);
+  }
 }
 
 function leaveGame() {
-  if (confirm('确定离开吗？')) {
-    if (socket) { socket.emit('leaveRoom', { roomId: currentRoom }); socket.disconnect(); }
-    location.reload();
-  }
+  console.log('🚪 点击离开游戏按钮');
+  showConfirm('离开确认', '确定要离开当前房间吗？所有未结算的手牌将自动弃牌。', (confirmed) => {
+    if (confirmed) {
+      console.log('🏃 确认离开');
+      if (socket) { 
+        socket.emit('leaveRoom', { roomId: currentRoom }); 
+        socket.disconnect(); 
+      }
+      location.reload();
+    } else {
+      console.log('✋ 取消离开');
+    }
+  });
 }
 
 function showToast(message, type = 'info') {

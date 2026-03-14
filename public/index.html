@@ -2,7 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#1a1a2e">
   <title>德州扑克 - Texas Hold'em</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -25,7 +28,7 @@
           <input type="text" id="roomId" placeholder="输入房间号" value="6-803">
         </div>
         
-        <div class="form-hint">🎮 2 人自动开始，最多支持 12 人</div>
+        <div class="form-hint">🎮 玩家准备后，由房主开始游戏，最多支持 12 人</div>
         
         <div class="form-group">
           <label>身份选择</label>
@@ -114,15 +117,22 @@
         <div class="actions" id="actions">
           <span class="turn-indicator" id="turnIndicator" style="display:none;">⏰ 轮到你行动！</span>
           <span class="spectator-hint" id="spectatorHint" style="display:none;">👁️ 您当前是观众状态，无法进行操作，请加入游戏后操作</span>
+          <div id="raiseInputArea" class="raise-input-area" style="display: none;">
+            <input type="number" id="raiseAmountInput" placeholder="加注金额" min="40" step="10">
+            <button onclick="confirmRaise()" class="btn-confirm-raise">确定</button>
+            <button onclick="cancelRaise()" class="btn-cancel-raise">取消</button>
+          </div>
           <button onclick="playerAction('fold')" class="btn-fold">❌ 弃牌</button>
           <button onclick="playerAction('check')" class="btn-check" id="btnCheck">✓ 过牌</button>
           <button onclick="playerAction('call')" class="btn-call" id="btnCall" style="display:none;">💰 跟注</button>
-          <button onclick="playerAction('raise')" class="btn-raise">📈 加注</button>
+          <button onclick="showRaiseInput()" class="btn-raise" id="btnRaise">📈 加注</button>
           <button onclick="playerAction('allin')" class="btn-allin">🔥 全押</button>
+          <button onclick="toggleReady()" class="btn-ready" id="btnReady" style="display:none;">✅ 准备</button>
         </div>
         
         <div class="host-controls" id="hostControls" style="display:none;">
-          <button class="btn-start" onclick="startGame()">🎮 开始新游戏</button>
+          <button id="btnStart" class="btn-start" onclick="startGame()">开始游戏</button>
+          <button id="btnNextStage" class="btn-ready" onclick="nextStage()" style="display: none; background: linear-gradient(45deg, var(--primary), #ff7675);">下一阶段 (发牌/结算)</button>
           <div class="host-settings">
             <label>最大人数：</label>
             <select id="hostMaxPlayers" onchange="updateMaxPlayers()">
@@ -180,6 +190,20 @@
               <li>一对</li>
               <li>高牌</li>
             </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="confirmModal" class="modal">
+      <div class="modal-content small">
+        <div class="modal-header">
+          <h2 id="confirmTitle">确认操作</h2>
+        </div>
+        <div class="modal-body">
+          <p id="confirmMessage">确定要执行此操作吗？</p>
+          <div class="modal-actions">
+            <button id="confirmYes" class="btn-confirm">确定</button>
+            <button id="confirmNo" class="btn-cancel">取消</button>
           </div>
         </div>
       </div>

@@ -115,7 +115,8 @@ function getOrCreateRoom(roomId, hostId) {
         blinds: { small: 10, big: 20 },
         sbIndex: 0,
         bbIndex: 0,
-        started: false
+        started: false,
+        waitingForHost: false
       }
     });
     console.log(`🏠 创建新房间：${roomId}`);
@@ -123,18 +124,40 @@ function getOrCreateRoom(roomId, hostId) {
   return rooms.get(roomId);
 }
 
+// 下注圈状态追踪
+function initBettingRound(room) {
+  const game = room.game;
+  room.players.forEach(p => {
+    p.currentBet = 0;
+    // 注意：p.folded 不在这里重置，弃牌状态要保持到本局结束
+    p.allIn = p.chips <= 0;
+    p.acted = false; // 重置已行动标记
+    p.lastAction = p.folded ? '弃牌' : ''; // 弃牌玩家保留标记
+  });
+  game.currentBet = 0;
+  game.hasRaised = false; // 标记本轮是否有人加注
+  game.lastAggressorIndex = -1; // 最后一位加注者
+}
+
 // 下注
 function placeBet(room, playerIndex, amount) {
   const player = room.players[playerIndex];
   const game = room.game;
-  
+
   const actualAmount = Math.min(amount, player.chips);
   player.chips -= actualAmount;
   player.currentBet += actualAmount;
   game.pot += actualAmount;
-  
+
   if (player.chips === 0) {
     player.allIn = true;
+  }
+
+  // 如果有人加注或全押，更新最高下注额和标记
+  if (player.currentBet > game.currentBet) {
+    game.currentBet = player.currentBet;
+    game.hasRaised = true;
+    game.lastAggressorIndex = playerIndex;
   }
 }
 
@@ -147,19 +170,24 @@ function startNewRound(room) {
     console.log(`⚠️ 玩家不足，无法开始：${room.players.length}人`);
     return;
   }
-  
+
   console.log(`🃏 开始第 ${game.round + 1} 局`);
-  
+
   game.round++;
   game.status = 'preflop';
   game.started = true;
   game.deck = shuffleDeck(createDeck());
   game.communityCards = [];
   game.pot = 0;
-  game.currentBet = game.blinds.big;
+  game.currentBet = 0;
   game.dealerIndex = (game.dealerIndex + 1) % room.players.length;
   game.sbIndex = (game.dealerIndex + 1) % room.players.length;
   game.bbIndex = (game.dealerIndex + 2) % room.players.length;
+  game.hasRaised = false;
+  game.lastAggressorIndex = -1;
+
+  // 初始化下注圈状态
+  initBettingRound(room);
   
   // 发牌 - 关键：单独发送手牌给每个玩家
   room.players.forEach((p, index) => {
@@ -169,7 +197,7 @@ function startNewRound(room) {
     p.allIn = p.chips <= 0;
     p.lastAction = '';
     console.log(`📇 玩家 ${p.name} 的底牌：${p.hand.map(c => c.rank + c.suit).join(' ')}`);
-    
+
     // 单独发送手牌给每个玩家（只有自己能看）
     const socket = io.sockets.sockets.get(p.id);
     if (socket) {
@@ -177,22 +205,60 @@ function startNewRound(room) {
       console.log(`📤 发送手牌给 ${p.name}`);
     }
   });
-  
+
   // 放置盲注
   placeBet(room, game.sbIndex, game.blinds.small);
   placeBet(room, game.bbIndex, game.blinds.big);
-  
+
+  // 标记大盲注为加注者（因为大盲注是初始下注，不算加注）
+  game.hasRaised = false;
+  game.lastAggressorIndex = game.bbIndex;
+
   room.players[game.sbIndex].lastAction = 'SB';
   room.players[game.bbIndex].lastAction = 'BB';
-  
+
+  // 大盲注后开始下注圈
   game.currentPlayerIndex = (game.bbIndex + 1) % room.players.length;
-  
+
+  // 跳过已弃牌或全押的玩家
+  game.currentPlayerIndex = findNextActivePlayer(room, game.currentPlayerIndex);
+
   broadcastGameState(room);
-  
+
   io.to(room.id).emit('gameMessage', {
     type: 'roundStart',
     message: `🃏 第 ${game.round} 局开始！小盲：${room.players[game.sbIndex].name}，大盲：${room.players[game.bbIndex].name}`
   });
+}
+
+// 查找下一个活跃玩家
+function findNextActivePlayer(room, startIndex) {
+  const game = room.game;
+  let currentIndex = startIndex;
+  let loopCount = 0;
+
+  while ((room.players[currentIndex].folded || room.players[currentIndex].allIn) &&
+         loopCount < room.players.length) {
+    currentIndex = (currentIndex + 1) % room.players.length;
+    loopCount++;
+  }
+
+  return currentIndex;
+}
+
+// 获取当前玩家可用的行动选项
+function getAvailableActions(player, game) {
+  const actions = [];
+
+  // 如果有人加注，不能过牌
+  if (game.currentBet > player.currentBet) {
+    actions.push('call', 'raise', 'allin', 'fold');
+  } else {
+    // 当前无人加注，可以选择过牌、下注、全押、弃牌
+    actions.push('check', 'bet', 'allin', 'fold');
+  }
+
+  return actions;
 }
 
 // 广播游戏状态（不发送手牌）
@@ -209,6 +275,7 @@ function broadcastGameState(room) {
       folded: p.folded,
       allIn: p.allIn,
       lastAction: p.lastAction,
+      isReady: p.isReady,
       isDealer: index === room.game.dealerIndex,
       isSB: index === room.game.sbIndex,
       isBB: index === room.game.bbIndex,
@@ -230,7 +297,8 @@ function broadcastGameState(room) {
       sbIndex: room.game.sbIndex,
       bbIndex: room.game.bbIndex,
       currentPlayerIndex: room.game.currentPlayerIndex,
-      started: room.game.started
+      started: room.game.started,
+      waitingForHost: room.game.waitingForHost
     }
   };
   
@@ -309,19 +377,16 @@ function endRound(room) {
 
   processSpectatorQueue(room);
 
-  // 3秒后自动开始下一轮
+  // 重置所有玩家准备状态，等待房主开启下一局
   setTimeout(() => {
-    if (room.players.length >= 2) {
-      startNewRound(room);
-    } else {
-      room.game.status = 'waiting';
-      room.game.started = false;
-      broadcastGameState(room);
-      io.to(room.id).emit('gameMessage', {
-        type: 'info',
-        message: '⚠️ 玩家不足，等待更多玩家加入...'
-      });
-    }
+    room.players.forEach(p => { p.isReady = false; });
+    room.game.status = 'waiting';
+    room.game.started = false;
+    broadcastGameState(room);
+    io.to(room.id).emit('gameMessage', {
+      type: 'info',
+      message: '⌛ 请玩家重新准备，由房主开始下一局'
+    });
   }, 3000);
 }
 
@@ -344,7 +409,8 @@ function processSpectatorQueue(room) {
             hand: [],
             currentBet: 0,
             folded: false,
-            allIn: false
+            allIn: false,
+            acted: false
           };
           room.players.push(playerInfo);
           players.set(spectatorId, { ...playerInfo, roomId: room.id, role: 'player' });
@@ -366,13 +432,10 @@ function processSpectatorQueue(room) {
 // 推进游戏阶段
 function advanceGameStage(room) {
   const game = room.game;
-  
-  room.players.forEach(p => {
-    p.currentBet = 0;
-    if (!p.folded && !p.allIn) p.lastAction = '';
-  });
-  game.currentBet = 0;
-  
+
+  // 重置下注圈状态
+  initBettingRound(room);
+
   switch (game.status) {
     case 'preflop':
       game.status = 'flop';
@@ -392,18 +455,70 @@ function advanceGameStage(room) {
       endRound(room);
       return;
   }
-  
+
+  // 从大盲注后开始下注圈
   game.currentPlayerIndex = (game.bbIndex + 1) % room.players.length;
-  
-  let loopCount = 0;
-  while ((room.players[game.currentPlayerIndex].folded || 
-          room.players[game.currentPlayerIndex].allIn) && 
-         loopCount < room.players.length) {
-    game.currentPlayerIndex = (game.currentPlayerIndex + 1) % room.players.length;
-    loopCount++;
-  }
-  
+  game.currentPlayerIndex = findNextActivePlayer(room, game.currentPlayerIndex);
+
   broadcastGameState(room);
+}
+
+// 处理下注圈的轮转和结束判定
+function processBettingRound(room) {
+  const game = room.game;
+  const activePlayers = room.players.filter(p => !p.folded);
+
+  // 检查是否只剩一名玩家
+  if (activePlayers.length === 1) {
+    endRound(room);
+    return;
+  }
+
+  // 获取所有未全押的活跃玩家
+  const nonAllInPlayers = room.players.filter(p => !p.folded && !p.allIn);
+
+  // 检查是否所有非全押玩家都行动过且下注额相等
+  const allNonAllInActed = nonAllInPlayers.every(p => {
+    // 如果有人加注，所有之前行动过的玩家必须重新行动
+    if (game.hasRaised) {
+      return p.currentBet === game.currentBet;
+    }
+    // 如果无人加注，检查是否所有人都过牌
+    return p.currentBet === 0;
+  });
+
+  // 检查是否所有人都跟平（包括全押玩家）
+  const allCalled = room.players.every(p =>
+    p.folded || p.allIn || p.currentBet === game.currentBet
+  );
+
+  console.log(`🔍 下注圈状态检查：
+    - hasRaised: ${game.hasRaised}
+    - allCalled: ${allCalled}
+    - allNonAllInActed: ${allNonAllInActed}
+    - currentBet: ${game.currentBet}
+    - 当前玩家: ${room.players[game.currentPlayerIndex].name}`);
+
+  // 下注圈结束条件：
+  // 1. 所有活跃玩家（非弃牌）且非全押的人，其下注额都等于当前最高注，且都已经「表过态」(acted = true)
+  const settlingFinished = room.players.every(p => 
+    p.folded || p.allIn || (p.currentBet === game.currentBet && p.acted)
+  );
+
+  // 检查是否所有人都全押了（或者只剩一人没全押但不需要行动了）
+  const allInSettle = activePlayers.length > 1 && nonAllInPlayers.length <= 1 && allCalled;
+
+  if (settlingFinished || allInSettle) {
+    console.log(`✅ 下注圈达到平衡，等待房主发牌...`);
+    game.waitingForHost = true;
+    broadcastGameState(room);
+  } else {
+    // 继续轮转到下一个玩家（从当前玩家的下一个位置开始找）
+    console.log(`🔄 轮转到下一个玩家`);
+    const nextIndex = (game.currentPlayerIndex + 1) % room.players.length;
+    game.currentPlayerIndex = findNextActivePlayer(room, nextIndex);
+    broadcastGameState(room);
+  }
 }
 
 // Socket.IO 连接处理
@@ -431,7 +546,9 @@ io.on('connection', (socket) => {
       currentBet: 0,
       folded: false,
       allIn: false,
-      lastAction: ''
+      lastAction: '',
+      isReady: false,
+      acted: false
     };
     
     room.players.push(playerInfo);
@@ -452,7 +569,7 @@ io.on('connection', (socket) => {
     
     io.to(roomId).emit('gameMessage', {
       type: 'roomCreated',
-      message: `🏠 ${playerName} 创建了房间 ${roomId}，等待其他玩家加入（2 人自动开始）`
+      message: `🏠 ${playerName} 创建了房间 ${roomId}，等待其他玩家加入并准备`
     });
     
     console.log(`📊 房间 ${roomId} 当前玩家数：${room.players.length}/${room.maxPlayers}`);
@@ -475,6 +592,13 @@ io.on('connection', (socket) => {
       actualRole = 'spectator';
       socket.emit('info', { message: '房间已满，您将以观众身份加入', canQueue: true });
     }
+
+    // 若原房主已断线，将本玩家升为新房主
+    const originalHostSocket = io.sockets.sockets.get(room.hostId);
+    if (actualRole === 'player' && !originalHostSocket) {
+      room.hostId = socket.id;
+      console.log(`👑 原房主已断线，${playerName} 成为新房主`);
+    }
     
     const userInfo = {
       id: socket.id,
@@ -482,13 +606,15 @@ io.on('connection', (socket) => {
       chips: actualRole === 'player' ? 1000 : 0,
       hand: [],
       currentBet: 0,
-      folded: false,
-      allIn: false
+      folded: (actualRole === 'player' && room.game.started) ? true : false,
+      allIn: false,
+      isReady: false,
+      acted: false
     };
     
     if (actualRole === 'player') {
       room.players.push(userInfo);
-      players.set(socket.id, { ...userInfo, roomId: room.id, role: 'player', isHost: false });
+      players.set(socket.id, { ...userInfo, roomId: room.id, role: 'player', isHost: socket.id === room.hostId });
       console.log(`✅ ${playerName} 作为玩家加入，当前玩家数：${room.players.length}`);
     } else {
       room.spectators.push(userInfo);
@@ -505,7 +631,7 @@ io.on('connection', (socket) => {
       playerId: socket.id,
       roomId: room.id,
       role: actualRole,
-      isHost: false,
+      isHost: socket.id === room.hostId,
       hand: playerHand
     });
     
@@ -516,15 +642,52 @@ io.on('connection', (socket) => {
       message: `${actualRole === 'player' ? '🎮' : '👁️'} ${playerName} 加入了房间`
     });
     
-    // 自动开始检查
-    if (actualRole === 'player' && room.players.length >= 2 && !room.game.started) {
-      console.log(`🎮 玩家达到 2 人，自动开始游戏！`);
-      setTimeout(() => {
-        startNewRound(room);
-      }, 500);
-    }
   });
   
+  // 玩家切换准备状态
+  socket.on('toggleReady', ({ roomId }) => {
+    const room = rooms.get(roomId);
+    const playerInfo = players.get(socket.id);
+    if (!room || !playerInfo || playerInfo.role !== 'player') return;
+    if (room.game.started) return; // 游戏进行中不能切换准备
+
+    const p = room.players.find(p => p.id === socket.id);
+    if (!p) return;
+    p.isReady = !p.isReady;
+    playerInfo.isReady = p.isReady;
+    console.log(`✋ ${p.name} 准备状态：${p.isReady}`);
+
+    io.to(roomId).emit('gameMessage', {
+      type: 'ready',
+      message: `${p.isReady ? '✅' : '❌'} ${p.name} ${p.isReady ? '已准备' : '取消准备'}`
+    });
+    broadcastGameState(room);
+  });
+
+  // 房主启动游戏
+  socket.on('startGame', ({ roomId }) => {
+    const room = rooms.get(roomId);
+    if (!room || room.hostId !== socket.id) {
+      socket.emit('error', { message: '只有房主可以开始游戏' });
+      return;
+    }
+    if (room.game.started) {
+      socket.emit('error', { message: '游戏已在进行中' });
+      return;
+    }
+    if (room.players.length < 2) {
+      socket.emit('error', { message: '至少需要 2 名玩家才能开始' });
+      return;
+    }
+    const notReady = room.players.filter(p => !p.isReady);
+    if (notReady.length > 0) {
+      socket.emit('error', { message: `还有玩家未准备：${notReady.map(p => p.name).join(', ')}` });
+      return;
+    }
+    console.log(`🎮 房主 ${socket.id} 开始游戏`);
+    startNewRound(room);
+  });
+
   // 房主修改最大人数
   socket.on('updateMaxPlayers', ({ roomId, maxPlayers }) => {
     const room = rooms.get(roomId);
@@ -579,22 +742,27 @@ io.on('connection', (socket) => {
   socket.on('playerAction', ({ roomId, action, amount }) => {
     const playerInfo = players.get(socket.id);
     if (!playerInfo || playerInfo.role !== 'player') return;
-    
+
     const room = rooms.get(roomId);
     if (!room || !room.game.started) return;
-    
+
     const playerIndex = room.players.findIndex(p => p.id === socket.id);
     if (playerIndex === -1 || playerIndex !== room.game.currentPlayerIndex) return;
-    
+
     const game = room.game;
-    
+
     switch (action) {
       case 'fold':
         room.players[playerIndex].folded = true;
         room.players[playerIndex].lastAction = '弃牌';
         break;
       case 'check':
-        if (game.currentBet > room.players[playerIndex].currentBet) return;
+        // 只有在无人加注时才能过牌
+        if (game.currentBet > room.players[playerIndex].currentBet) {
+          console.log(`❌ 玩家 ${room.players[playerIndex].name} 尝试过牌但需要跟注 ${game.currentBet}`);
+          broadcastGameState(room);
+          return;
+        }
         room.players[playerIndex].lastAction = '过牌';
         break;
       case 'call':
@@ -608,42 +776,52 @@ io.on('connection', (socket) => {
         game.currentBet = raiseAmount;
         room.players[playerIndex].lastAction = `加注 ${raiseAmount}`;
         break;
+      case 'bet':
+        // 纯下注（无人加注时）
+        if (game.currentBet > 0) {
+          console.log(`❌ 玩家 ${room.players[playerIndex].name} 尝试下注但当前已有下注`);
+          broadcastGameState(room);
+          return;
+        }
+        placeBet(room, playerIndex, amount);
+        game.currentBet = amount;
+        room.players[playerIndex].lastAction = `下注 ${amount}`;
+        break;
       case 'allin':
         const allinAmount = room.players[playerIndex].chips;
         placeBet(room, playerIndex, allinAmount);
-        game.currentBet = Math.max(game.currentBet, room.players[playerIndex].currentBet);
         room.players[playerIndex].lastAction = '全押';
         break;
     }
-    
-    let nextIndex = (playerIndex + 1) % room.players.length;
-    let loopCount = 0;
-    while ((room.players[nextIndex].folded || room.players[nextIndex].allIn) && loopCount < room.players.length) {
-      nextIndex = (nextIndex + 1) % room.players.length;
-      loopCount++;
+
+    // 即使是弃牌也算是一次行动
+    room.players[playerIndex].acted = true;
+
+    // 如果有人加注或全押，重置其他所有活跃玩家（非弃牌、非全押）的 acted 状态
+    if (action === 'raise' || action === 'allin' || action === 'bet') {
+      const currentHighestBet = room.game.currentBet;
+      room.players.forEach((p, idx) => {
+        if (idx !== playerIndex && !p.folded && !p.allIn) {
+          p.acted = false;
+        }
+      });
     }
-    
-    game.currentPlayerIndex = nextIndex;
-    
-    const remaining = room.players.filter(p => !p.folded);
-    if (remaining.length === 1) {
-      endRound(room);
-      return;
-    }
-    
-    const activePlayers = room.players.filter(p => !p.folded && !p.allIn);
-    const allCalled = room.players.every(p => 
-      p.folded || p.allIn || p.currentBet === game.currentBet
-    );
-    
-    if (allCalled) {
-      advanceGameStage(room);
-    }
-    
+
+    // 处理下注圈轮转和结束判定
+    processBettingRound(room);
+
     broadcastGameState(room);
   });
-  
-  // 聊天消息
+
+  // 房主推进下一阶段
+  socket.on('nextStage', ({ roomId }) => {
+    const room = rooms.get(roomId);
+    if (!room || room.hostId !== socket.id) return;
+    if (!room.game.waitingForHost) return;
+
+    room.game.waitingForHost = false;
+    advanceGameStage(room);
+  });
   socket.on('chatMessage', ({ roomId, message }) => {
     const playerInfo = players.get(socket.id);
     if (!playerInfo) return;
@@ -714,5 +892,5 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
   console.log(`🎰 德州扑克服务器运行在 http://localhost:${PORT}`);
-  console.log(`📝 2 人自动开始游戏`);
+  console.log(`📝 玩家准备后由房主开始游戏`);
 });
